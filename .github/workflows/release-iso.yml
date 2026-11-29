@@ -1,0 +1,108 @@
+name: Release Client ISO
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (ex: 0.6.4-beta.1)'
+        required: true
+        default: '0.6.4-beta.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout lyux-desktop
+        uses: actions/checkout@v4
+        with:
+          path: lyux-desktop
+
+      - name: Checkout lyux-os-builder
+        uses: actions/checkout@v4
+        with:
+          repository: Luux-Manchot/lyux-os-builder
+          ref: dev
+          path: os-builder
+
+      - name: Determine version & prerelease flag
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            RAW_VER="${GITHUB_REF_NAME#v}"
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            RAW_VER="${{ github.event.inputs.version }}"
+            TAG_NAME="v${RAW_VER}"
+          fi
+          IS_PRE="false"
+          if [[ "$RAW_VER" == *-* ]]; then
+            IS_PRE="true"
+          fi
+          echo "raw_ver=${RAW_VER}"   >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y xorriso isolinux syslinux-common curl
+
+      - name: Cache Debian netinst ISO
+        uses: actions/cache@v4
+        with:
+          path: /var/tmp/debian-netinst-13.8.0.iso
+          key: debian-13.8.0-netinst-amd64
+
+      - name: Build LyuX Client ISO
+        env:
+          LYUX_DEBIAN_ISO: /var/tmp/debian-netinst-13.8.0.iso
+          LYUX_ISO_VERSION: ${{ steps.meta.outputs.raw_ver }}
+          LYUX_CHANNEL: ${{ steps.meta.outputs.is_prerelease == 'true' && 'beta' || 'stable' }}
+        run: |
+          chmod +x os-builder/lyux-iso-builder/build-client-iso.sh
+          bash os-builder/lyux-iso-builder/build-client-iso.sh "${{ steps.meta.outputs.raw_ver }}"
+          cp "lyux-desktop/releases/${{ steps.meta.outputs.raw_ver }}/lyux-desktop-${{ steps.meta.outputs.raw_ver }}.iso" .
+
+      - name: Generate releases.json manifest
+        run: |
+          TAG="${{ steps.meta.outputs.tag_name }}"
+          RAW_VER="${{ steps.meta.outputs.raw_ver }}"
+          IS_PRE="${{ steps.meta.outputs.is_prerelease }}"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          REPO="Luux-Manchot/lyux-desktop"
+          BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+          CHANNEL=$([[ "$IS_PRE" == "true" ]] && echo "beta" || echo "stable")
+          DEB_VER="${RAW_VER//-/\~}"
+
+          cat > releases.json <<EOF
+          {
+            "version": "${RAW_VER}",
+            "tag": "${TAG}",
+            "channel": "${CHANNEL}",
+            "date": "${DATE}",
+            "prerelease": ${IS_PRE},
+            "iso": {
+              "filename": "lyux-desktop-${RAW_VER}.iso",
+              "url": "${BASE_URL}/lyux-desktop-${RAW_VER}.iso"
+            },
+            "deb": {
+              "filename": "lyux-desktop-apps_${DEB_VER}_all.deb",
+              "url": "${BASE_URL}/lyux-desktop-apps_${DEB_VER}_all.deb"
+            },
+            "changelog_url": "https://github.com/${REPO}/releases/tag/${TAG}"
+          }
+          EOF
+          python3 -c "import json; d=json.load(open('releases.json')); json.dump(d, open('releases.json','w'), indent=2, ensure_ascii=False)"
+
+      - name: Attach Client ISO + releases.json to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          prerelease: ${{ steps.meta.outputs.is_prerelease }}
+          files: |
+            lyux-desktop-${{ steps.meta.outputs.raw_ver }}.iso
+            releases.json

@@ -1,0 +1,74 @@
+name: Release Client Apps .deb
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version du paquet .deb (ex: 0.6.4-beta.1)'
+        required: true
+        default: '0.6.4-beta.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version & prerelease flag
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            RAW_VER="${GITHUB_REF_NAME#v}"
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            RAW_VER="${{ github.event.inputs.version }}"
+            TAG_NAME="v${RAW_VER}"
+          fi
+          DEB_VER="${RAW_VER//-/\~}"
+          IS_PRE="false"
+          if [[ "$RAW_VER" == *-* ]]; then
+            IS_PRE="true"
+          fi
+          echo "deb_ver=${DEB_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+
+      - name: Build lyux-desktop-apps .deb
+        run: |
+          PKG_DIR="build-deb/lyux-desktop-apps_${{ steps.meta.outputs.deb_ver }}_all"
+          mkdir -p "${PKG_DIR}/DEBIAN" "${PKG_DIR}/opt/lyux/lyux-desktop"
+
+          if [ -d "applications" ]; then
+            cp -r applications "${PKG_DIR}/opt/lyux/lyux-desktop/"
+          fi
+          if [ -d "dolphin" ]; then
+            cp -r dolphin "${PKG_DIR}/opt/lyux/lyux-desktop/"
+          fi
+
+          cat << EOF > "${PKG_DIR}/DEBIAN/control"
+          Package: lyux-desktop-apps
+          Version: ${{ steps.meta.outputs.deb_ver }}
+          Section: utils
+          Priority: optional
+          Architecture: all
+          Maintainer: LyuX Team <contact@flowcrea.fr>
+          Depends: python3
+          Description: Applications et ressources LyuX Desktop (Welcome, Kiosk, Dolphin)
+          EOF
+
+          dpkg-deb --build "${PKG_DIR}"
+          mv "build-deb/lyux-desktop-apps_${{ steps.meta.outputs.deb_ver }}_all.deb" .
+
+      - name: Publish .deb to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          prerelease: ${{ steps.meta.outputs.is_prerelease }}
+          files: lyux-desktop-apps_*.deb
