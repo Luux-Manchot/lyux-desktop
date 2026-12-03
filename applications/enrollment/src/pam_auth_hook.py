@@ -79,26 +79,44 @@ def _is_secure_auth_url(url: str) -> bool:
     return False
 
 
-def _load_tls_pin_config(state_path: Path) -> tuple[str | None, str | None]:
-    """Lit ca_cert_path et tls_cert_sha256 depuis l'état d'enrôlement."""
+def _load_tls_pin_config(state_path: Path) -> tuple[str | None, list[str]]:
+    """Lit ca_cert_path et les empreintes SHA-256 (tls_cert_sha256 / tls_cert_sha256_pins) depuis l'état d'enrôlement."""
     if not state_path.exists():
-        return None, None
+        return None, []
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None, None
+        return None, []
     ca_path = str(data.get("ca_cert_path") or "").strip() or None
-    pin_sha256 = str(data.get("tls_cert_sha256") or "").strip().lower() or None
-    return ca_path, pin_sha256
+    pins: list[str] = []
+    raw_single = str(data.get("tls_cert_sha256") or "").strip().lower()
+    if raw_single:
+        pins.extend(p.strip() for p in raw_single.split(",") if p.strip())
+    raw_list = data.get("tls_cert_sha256_pins")
+    if isinstance(raw_list, list):
+        pins.extend(str(p).strip().lower() for p in raw_list if str(p).strip())
+    deduped = list(dict.fromkeys(pins))
+    return ca_path, deduped
 
 
-def _verify_pinned_cert(url: str, expected_sha256: str, ca_path: str | None, timeout: float) -> bool:
-    """Vérifie l'empreinte SHA-256 du certificat TLS présenté par le serveur."""
+def _verify_pinned_cert(
+    url: str,
+    expected_sha256: str | list[str] | tuple[str, ...],
+    ca_path: str | None,
+    timeout: float,
+) -> bool:
+    """Vérifie que l'empreinte SHA-256 du certificat TLS correspond à l'une des épingles autorisées."""
     parsed = urlparse(url)
     host = parsed.hostname
     if not host:
         return False
     port = parsed.port or 443
+    if isinstance(expected_sha256, str):
+        allowed = {p.strip().lower() for p in expected_sha256.split(",") if p.strip()}
+    else:
+        allowed = {str(p).strip().lower() for p in expected_sha256 if str(p).strip()}
+    if not allowed:
+        return False
     ctx = ssl.create_default_context(cafile=ca_path) if ca_path else ssl.create_default_context()
     with socket.create_connection((host, port), timeout=timeout) as sock:
         with ctx.wrap_socket(sock, server_hostname=host) as ssock:
@@ -106,7 +124,7 @@ def _verify_pinned_cert(url: str, expected_sha256: str, ca_path: str | None, tim
     if not der_cert:
         return False
     actual = hashlib.sha256(der_cert).hexdigest().lower()
-    return actual == expected_sha256
+    return actual in allowed
 
 
 def authenticate_desktop_user(

@@ -36,19 +36,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QTimer, QSize, QThread, pyqtSignal
 from PyQt6.QtGui import QFont, QIcon, QColor, QPixmap
 
-ACCOUNTS = {
-    "lyux-admin": {"name": "Administrateur Système", "role": "admin", "classe": "IT / Maintenance", "pwd": "LyuxAdmin2026!", "room": "ALL"},
-    "lyux.eleve": {"name": "Élève Démo (LyuX)", "role": "eleve", "classe": "1G1 (Salle B204)", "pwd": "Eleve2026!", "room": "B204"},
-    "lyux.prof": {"name": "Professeur Démo (LyuX)", "role": "enseignant", "classe": "Maths / NSI", "pwd": "Prof2026!", "room": "B204"},
-    "invite": {"name": "Session Invité", "role": "invite", "classe": "Sans compte (Éphémère)", "pwd": "", "room": "LOCAL"},
-    "thomas.durand": {"name": "M. Durand (Maths / NSI)", "role": "enseignant", "classe": "Profs Maths", "pwd": "Prof2026!", "room": "B204"},
-    "sophie.leroy": {"name": "Mme. Leroy (Sciences)", "role": "enseignant", "classe": "Profs Sciences", "pwd": "Prof2026!", "room": "S102"},
-    "lucas.martin": {"name": "Lucas Martin", "role": "eleve", "classe": "1G1 (Salle B204)", "pwd": "Eleve2026!", "room": "B204"},
-    "emma.bernard": {"name": "Emma Bernard", "role": "eleve", "classe": "1G1 (Salle B204)", "pwd": "Eleve2026!", "room": "B204"},
-    "hugo.dubois": {"name": "Hugo Dubois", "role": "eleve", "classe": "1G2 (Salle S102)", "pwd": "Eleve2026!", "room": "S102"},
-    "lea.thomas": {"name": "Léa Thomas", "role": "eleve", "classe": "1G2 (Salle S102)", "pwd": "Eleve2026!", "room": "S102"},
-    "claire.viesco": {"name": "Claire Vie-Scolaire", "role": "viesco", "classe": "Vie Scolaire", "pwd": "Viesco2026!", "room": "VIESCO"},
-}
+# Comptes de démonstration supprimés : l'authentification est déléguée à l'API LyuX.
+ACCOUNTS = {}
 
 class AutoInstallThread(QThread):
     progress_signal = pyqtSignal(int, str)
@@ -564,28 +553,40 @@ class LyuxUnifiedApp(QMainWindow):
         return page
 
     def quick_login(self, login):
-        if login in ACCOUNTS:
-            self.login_input.setText(login)
-            self.pwd_input.setText(ACCOUNTS[login]["pwd"])
-            self.perform_login()
+        self.login_input.setText(login)
 
     def on_user_selected(self, index):
         login = self.user_combo.currentData()
-        if login and login in ACCOUNTS:
+        if login:
             self.login_input.setText(login)
-            self.pwd_input.setText(ACCOUNTS[login]["pwd"])
 
     def perform_login(self):
         login = self.login_input.text().strip()
         pwd = self.pwd_input.text()
-
-        if login in ACCOUNTS and (pwd == ACCOUNTS[login]["pwd"] or pwd == "1234" or login == "invite"):
-            self.current_user = ACCOUNTS[login]
-            self.current_user["login"] = login
-            self.update_desktop_view()
-            self.stacked.setCurrentIndex(4)
-        else:
-            QMessageBox.warning(self, "Échec de connexion", "Identifiant ou mot de passe incorrect.")
+        if not login or not pwd:
+            QMessageBox.warning(self, "Échec de connexion", "Identifiant et mot de passe requis.")
+            return
+        try:
+            res = requests.post(
+                f"{self.server_url.rstrip('/')}/api/v1/auth/desktop-login",
+                json={"username": login, "password": pwd, "hostname": socket.gethostname()},
+                timeout=4.0,
+            )
+            if res.status_code == 200 and res.json().get("authenticated"):
+                data = res.json()
+                self.current_user = {
+                    "login": login,
+                    "name": login,
+                    "role": data.get("effective_role", "eleve"),
+                    "classe": "-",
+                    "room": getattr(self, "room_id", "LOCAL"),
+                }
+                self.update_desktop_view()
+                self.stacked.setCurrentIndex(4)
+                return
+        except Exception:
+            pass
+        QMessageBox.warning(self, "Échec de connexion", "Identifiant ou mot de passe incorrect.")
 
     # =========================================================================
     # 5. BUREAU KDE PLASMA INTERACTIF

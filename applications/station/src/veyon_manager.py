@@ -268,28 +268,21 @@ class VeyonManager:
 
     def reset_student_password(self, username: str, api_url: Optional[str] = None) -> Dict[str, Any]:
         """
-        Réinitialise le mot de passe d'un élève étourdi via l'API LyuX Control.
-        Le mot de passe généré commence par 'Pass' et se termine par '!'.
+        Réinitialise le mot de passe d'un élève via l'API LyuX Control.
+        Échoue fermé si l'API est injoignable ou refuse la demande (aucun fallback local prévisible).
         """
         target_api = (api_url or self.api_url).rstrip("/")
         try:
             import requests
-            res = requests.post(f"{target_api}/api/v1/control/reset-password", json={"username": username}, timeout=2.0)
+            res = requests.post(f"{target_api}/api/v1/control/reset-password", json={"username": username}, timeout=3.0)
             if res.status_code == 200:
-                return res.json()
-            elif res.status_code == 404:
-                return {"success": False, "status_code": 404, "error": f"Élève {username} introuvable"}
-        except Exception:
-            pass
-
-        # Repli local : génération d'un mot de passe conforme aux règles de complexité
-        new_pwd = f"Pass{datetime.datetime.now().strftime('%M%S')}!"
-        return {
-            "success": True,
-            "username": username,
-            "new_password": new_pwd,
-            "mode": "fallback_local"
-        }
+                payload = res.json()
+                if payload.get("success"):
+                    return payload
+                return {"success": False, "status_code": 200, "error": payload.get("detail", "Réponse API invalide")}
+            return {"success": False, "status_code": res.status_code, "error": f"Échec API ({res.status_code})"}
+        except Exception as exc:
+            return {"success": False, "error": f"API injoignable : {exc}"}
 
     def launch_master_gui(self) -> bool:
         """Lance l'interface graphique native Veyon Master."""

@@ -63,11 +63,25 @@ def get_oobe_logger() -> logging.Logger:
     return logger
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
+def _atomic_write_text(path: Path, content: str, mode: int = 0o600) -> None:
+    import tempfile
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def _atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
@@ -132,6 +146,8 @@ def save_state(
     room_id: Optional[str] = None,
     role: Optional[str] = None,
     hostname: Optional[str] = None,
+    ca_cert_path: Optional[str] = None,
+    tls_cert_sha256: Optional[str] = None,
     last_error: Optional[str] = None,
     increment_attempt: bool = False,
 ) -> Dict[str, Any]:
@@ -151,6 +167,10 @@ def save_state(
         current["role"] = role
     if hostname is not None:
         current["hostname"] = hostname
+    if ca_cert_path is not None:
+        current["ca_cert_path"] = ca_cert_path
+    if tls_cert_sha256 is not None:
+        current["tls_cert_sha256"] = tls_cert_sha256
     if last_error is not None:
         current["last_error"] = last_error
     if increment_attempt:
@@ -596,6 +616,16 @@ def perform_enrollment(
         "enrollment_pending": False,
     }
     _atomic_write_json(enr_file, enrolled_record)
+    ca_cert_path = (
+        str(data.get("ca_cert_path") or "").strip()
+        or os.getenv("LYUX_CA_CERT_PATH", "").strip()
+        or None
+    )
+    tls_cert_sha256 = (
+        str(data.get("tls_cert_sha256") or "").strip().lower()
+        or os.getenv("LYUX_TLS_CERT_SHA256", "").strip().lower()
+        or None
+    )
     save_state(
         "enrolled",
         state_file=st_file,
@@ -604,6 +634,8 @@ def perform_enrollment(
         room_id=enrolled_record["room_id"],
         role=enrolled_record["role"],
         hostname=enrolled_record["hostname"],
+        ca_cert_path=ca_cert_path,
+        tls_cert_sha256=tls_cert_sha256,
         last_error="",
     )
 

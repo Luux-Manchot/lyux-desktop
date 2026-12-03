@@ -54,28 +54,51 @@ def sync_delta_directory(src_dir: Path, dst_dir: Path) -> List[str]:
     """
     src = Path(src_dir)
     dst = Path(dst_dir)
-    if not src.exists():
+    if not src.exists() or src.is_symlink():
         return []
     dst.mkdir(parents=True, exist_ok=True)
+    src_resolved = src.resolve()
+    dst_resolved = dst.resolve()
     updated: List[str] = []
 
-    for root, _, files in os.walk(src):
-        rel_root = Path(root).relative_to(src)
+    for root, dirs, files in os.walk(src, followlinks=False):
+        root_path = Path(root)
+        if root_path.is_symlink():
+            dirs.clear()
+            continue
+        # Ne jamais descendre dans des répertoires symlinks
+        dirs[:] = [d for d in dirs if not (root_path / d).is_symlink()]
+        rel_root = root_path.relative_to(src)
         target_root = dst / rel_root
+        if target_root.is_symlink():
+            continue
         target_root.mkdir(parents=True, exist_ok=True)
         for fname in files:
-            src_file = Path(root) / fname
+            src_file = root_path / fname
             dst_file = target_root / fname
+            if src_file.is_symlink() or dst_file.is_symlink():
+                continue
+            if not src_file.resolve().is_relative_to(src_resolved):
+                continue
+            if not dst_file.parent.resolve().is_relative_to(dst_resolved):
+                continue
             should_copy = False
             if not dst_file.exists():
                 should_copy = True
             else:
-                s_stat = src_file.stat()
-                d_stat = dst_file.stat()
+                s_stat = src_file.lstat()
+                d_stat = dst_file.lstat()
                 if s_stat.st_mtime > d_stat.st_mtime + 1e-3 or s_stat.st_size != d_stat.st_size:
                     should_copy = True
             if should_copy:
-                shutil.copy2(src_file, dst_file)
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(src_file, flags)
+                try:
+                    with os.fdopen(fd, "rb") as rf:
+                        data = rf.read()
+                except Exception:
+                    raise
+                dst_file.write_bytes(data)
                 updated.append(str(rel_root / fname))
     return updated
 

@@ -61,11 +61,14 @@ def validate_server_url(raw_url: str) -> Tuple[bool, str, str]:
     parsed = urlparse(cleaned)
     if parsed.scheme not in ("http", "https"):
         return False, "", "Schéma non autorisé (http ou https uniquement)."
+    host = parsed.hostname or ""
+    if parsed.scheme == "http":
+        if host.lower() not in ("127.0.0.1", "localhost", "::1"):
+            return False, "", "HTTP en clair refusé hors loopback (utiliser HTTPS)."
     if not parsed.netloc or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
         return False, "", "Format attendu : http(s)://hote[:port] sans chemin ni paramètre."
     if not _HOST_PORT_RE.match(parsed.netloc):
         return False, "", "Nom d'hôte ou port invalide."
-    host = parsed.hostname or ""
     if parsed.port is not None and not (1 <= parsed.port <= 65535):
         return False, "", "Port TCP hors plage (1-65535)."
     try:

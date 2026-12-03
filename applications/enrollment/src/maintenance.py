@@ -175,13 +175,25 @@ class MaintenanceSession:
         return False, "Authentification FIDO2 refusée."
 
     def authenticate_pin(self, pin: str) -> Tuple[bool, str]:
+        import time
+
+        now = time.monotonic()
+        locked_until = getattr(self, "_pin_locked_until", 0.0)
+        if now < locked_until:
+            return False, "Trop de tentatives. Mode maintenance verrouillé temporairement."
         if self.admin_pin_record and verify_admin_pin(pin, self.admin_pin_record):
+            self._pin_failures = 0
+            self._pin_locked_until = 0.0
             self.active = True
             self.actor = "local-admin"
             self.method = "admin-pin"
             self.logger.info("Mode maintenance ouvert via mot de passe admin local")
             return True, "OK"
-        self.logger.warning("Refus ouverture maintenance PIN admin")
+        failures = int(getattr(self, "_pin_failures", 0)) + 1
+        self._pin_failures = failures
+        if failures >= 5:
+            self._pin_locked_until = now + 60.0
+        self.logger.warning("Refus ouverture maintenance PIN admin (%d échec(s))", failures)
         return False, "Mot de passe administrateur invalide."
 
     def deactivate(self) -> None:
@@ -247,17 +259,35 @@ def configure_root_only_access(
     existing["local_account"] = "root"
     existing["security_keys_status"] = "coming_soon"
 
+    import tempfile
+
     conf_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = conf_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, conf_path)
+    payload = json.dumps(existing, indent=2, ensure_ascii=False)
+    fd, tmp_name = tempfile.mkstemp(dir=str(conf_path.parent), prefix=".maintenance-", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, conf_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
     logger = _get_logger()
     if apply_system:
         import pwd as pwd_mod
+        import secrets
         import subprocess
 
-        subprocess.run(["chpasswd"], input=f"root:{pwd_clean}\n", text=True, check=False)
+        # Secret root distinct du secret de maintenance (jamais de réutilisation)
+        distinct_root_pwd = secrets.token_urlsafe(24)
+        subprocess.run(["chpasswd"], input=f"root:{distinct_root_pwd}\n", text=True, check=False)
         subprocess.run(["passwd", "-u", "root"], check=False)
         for user in lock_accounts:
             try:
