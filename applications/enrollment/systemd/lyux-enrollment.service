@@ -10,6 +10,7 @@ ConditionPathExists=/etc/lyux/first-boot.flag
 Type=oneshot
 # Chaque carte sans IP reçoit un bail DHCP avant la découverte du serveur.
 ExecStartPre=/bin/bash /opt/lyux/apps/enrollment/scripts/lyux-net-setup.sh
+ExecStartPre=-/bin/bash -c 'if [ -x /opt/lyux/desktop-profile/install-desktop-profile.sh ] && [ ! -f /var/lib/lyux/step-desktop-profile-complete ]; then /bin/bash /opt/lyux/desktop-profile/install-desktop-profile.sh && touch /var/lib/lyux/step-desktop-profile-complete; fi'
 ExecStart=/usr/bin/xinit /bin/bash /opt/lyux/apps/enrollment/scripts/lyux-oobe-session.sh /opt/lyux/apps/enrollment/src/oobe_gui.py -- :0 vt1 -nolisten tcp
 StandardInput=tty
 StandardOutput=journal+console

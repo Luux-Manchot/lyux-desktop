@@ -8,11 +8,17 @@ Applicateur technique de profil post-enrôlement (Étape 4) :
 """
 
 import base64
+import io
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
+import tarfile
+import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -155,11 +161,129 @@ def build_kdeglobals_kiosk(policy: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+WALLPAPER_PRESET_COLORS: Dict[str, Tuple[Tuple[int, int, int], Tuple[int, int, int]]] = {
+    "lyux-ocean": ((3, 105, 161), (56, 189, 248)),
+    "lyux-slate": ((15, 23, 42), (51, 65, 85)),
+    "lyux-campus": ((14, 165, 233), (168, 85, 247)),
+    "lyux-forest": ((6, 95, 70), (52, 211, 153)),
+}
+
+
+def _write_gradient_png(
+    dest: Path,
+    top_rgb: Tuple[int, int, int],
+    bottom_rgb: Tuple[int, int, int],
+    width: int = 1920,
+    height: int = 1080,
+) -> Path:
+    """Génère une image PNG dégradée sans dépendance externe pour les fonds pré-intégrés."""
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    rows = []
+    denom = max(1, height - 1)
+    for y in range(height):
+        t = y / denom
+        r = int(top_rgb[0] + (bottom_rgb[0] - top_rgb[0]) * t)
+        g = int(top_rgb[1] + (bottom_rgb[1] - top_rgb[1]) * t)
+        b = int(top_rgb[2] + (bottom_rgb[2] - top_rgb[2]) * t)
+        rows.append(b"\x00" + bytes((r, g, b)) * width)
+    raw_data = b"".join(rows)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(raw_data, level=3))
+        + _chunk(b"IEND", b"")
+    )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(png_bytes)
+    os.chmod(dest, 0o644)
+    return dest
+
+
+def _safe_extract_theme_archive(archive_bytes: bytes, filename_hint: str, dest_dir: Path) -> bool:
+    """Extrait de façon sécurisée une archive de thème (.tar.gz/.tar.xz/.zip) sans traversée de chemin."""
+    with tempfile.TemporaryDirectory(prefix="lyux-theme-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        extract_root = tmp_dir / "extracted"
+        extract_root.mkdir(parents=True, exist_ok=True)
+
+        lower = filename_hint.lower()
+        bio = io.BytesIO(archive_bytes)
+        if lower.endswith(".zip") or archive_bytes[:4] == b"PK\x03\x04":
+            with zipfile.ZipFile(bio) as zf:
+                for info in zf.infolist():
+                    target = (extract_root / info.filename).resolve()
+                    if not str(target).startswith(str(extract_root.resolve())):
+                        return False
+                zf.extractall(extract_root)
+        else:
+            mode = "r:*"
+            with tarfile.open(fileobj=bio, mode=mode) as tf:
+                for member in tf.getmembers():
+                    target = (extract_root / member.name).resolve()
+                    if not str(target).startswith(str(extract_root.resolve())):
+                        return False
+                    if member.issym() or member.islnk():
+                        continue
+                tf.extractall(extract_root)
+
+        # Trouver le dossier racine du thème (contenant metadata.json / metadata.desktop / Main.qml / theme.conf)
+        source_dir: Optional[Path] = None
+        for marker in ("metadata.json", "metadata.desktop", "theme.conf", "Main.qml"):
+            matches = list(extract_root.rglob(marker))
+            if matches:
+                source_dir = matches[0].parent
+                break
+        if source_dir is None:
+            children = [p for p in extract_root.iterdir() if p.is_dir()]
+            source_dir = children[0] if len(children) == 1 else extract_root
+
+        dest_dir.parent.mkdir(parents=True, exist_ok=True)
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        shutil.copytree(source_dir, dest_dir)
+        return True
+
+
+def ensure_theme_installed(
+    theme_id: str,
+    kind: str,
+    themes_catalog: List[Dict[str, Any]],
+    *,
+    look_and_feel_dir: Optional[Path] = None,
+    sddm_themes_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Vérifie ou télécharge/installe un thème KDE Plasma ou SDDM s'il vient du Store."""
+    clean_id = re.sub(r"[^a-zA-Z0-9._-]", "", str(theme_id or "").strip())
+    if not clean_id:
+        return {"id": theme_id, "installed": False, "reason": "invalid_id"}
+
+    base_dir = (sddm_themes_dir or Path("/usr/share/sddm/themes")) if kind == "login" else (look_and_feel_dir or Path("/usr/share/plasma/look-and-feel"))
+    target_dir = base_dir / clean_id
+    if target_dir.is_dir():
+        return {"id": clean_id, "installed": True, "already_present": True, "path": str(target_dir)}
+
+    entry = next((t for t in themes_catalog if isinstance(t, dict) and t.get("id") == clean_id), None)
+    dl_url = str((entry or {}).get("download_url") or "").strip()
+    if not dl_url or not (dl_url.startswith("https://") or dl_url.startswith("http://")):
+        return {"id": clean_id, "installed": False, "reason": "no_download_url"}
+
+    try:
+        resp = requests.get(dl_url, timeout=20, allow_redirects=True)
+        content_type = (resp.headers.get("content-type") or "").lower()
+        if resp.status_code != 200 or not resp.content or "text/html" in content_type:
+            return {"id": clean_id, "installed": False, "reason": "download_unavailable"}
+        ok = _safe_extract_theme_archive(resp.content, dl_url.split("?", 1)[0], target_dir)
+        return {"id": clean_id, "installed": ok, "downloaded": ok, "path": str(target_dir) if ok else ""}
+    except Exception as exc:
+        return {"id": clean_id, "installed": False, "reason": str(exc)}
+
+
 def _resolve_wallpaper_file(policy: Dict[str, Any], wallpaper_dir: Path) -> Optional[Path]:
     wp = policy.get("wallpaper") if isinstance(policy.get("wallpaper"), dict) else {}
     url = str(wp.get("url") or "").strip()
-    if not url:
-        return None
     wallpaper_dir.mkdir(parents=True, exist_ok=True)
     if url.startswith("data:image/"):
         m = re.match(r"^data:image/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$", url)
@@ -179,7 +303,11 @@ def _resolve_wallpaper_file(policy: Dict[str, Any], wallpaper_dir: Path) -> Opti
                 return dest
         except Exception:
             pass
-    return None
+
+    # Sinon : générer un vrai PNG pour le fond pré-intégré choisi
+    preset = str(wp.get("preset") or "lyux-ocean").strip()
+    top_rgb, bottom_rgb = WALLPAPER_PRESET_COLORS.get(preset, WALLPAPER_PRESET_COLORS["lyux-ocean"])
+    return _write_gradient_png(wallpaper_dir / "lyux-default.png", top_rgb, bottom_rgb)
 
 
 def _build_plasma_appletsrc(
@@ -224,9 +352,35 @@ def apply_desktop_policy(
     wallpaper_dir: Optional[Path] = None,
     welcome_dir: Optional[Path] = None,
     applications_dirs: Optional[List[Path]] = None,
+    look_and_feel_dir: Optional[Path] = None,
+    sddm_themes_dir: Optional[Path] = None,
+    policy_cache_file: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Applique SDDM, thème Plasma / KDE Kiosk, fond d'écran, barre, raccourcis et app de bienvenue."""
+    """Applique SDDM, thèmes, Plasma / KDE Kiosk, fond d'écran, barre, raccourcis, app bienvenue et session active."""
+    catalog = policy.get("themes_catalog") if isinstance(policy.get("themes_catalog"), list) else []
     login_theme = str(policy.get("login_theme") or "lyux-sddm").strip()
+    desktop_theme = str(policy.get("desktop_theme") or "lyux-ocean").strip()
+    theme_mode = policy.get("desktop_theme_mode")
+    if theme_mode not in ("forced", "preset_list"):
+        theme_mode = "preset_list" if policy.get("desktop_theme_policy") == "unlocked" else "forced"
+
+    # Installer / vérifier les thèmes sélectionnés (SDDM + Plasma + liste autorisée)
+    installed_themes: List[Dict[str, Any]] = []
+    if catalog:
+        installed_themes.append(
+            ensure_theme_installed(login_theme, "login", catalog, look_and_feel_dir=look_and_feel_dir, sddm_themes_dir=sddm_themes_dir)
+        )
+        installed_themes.append(
+            ensure_theme_installed(desktop_theme, "desktop", catalog, look_and_feel_dir=look_and_feel_dir, sddm_themes_dir=sddm_themes_dir)
+        )
+        if theme_mode == "preset_list":
+            for t in catalog:
+                if isinstance(t, dict) and t.get("kind", "desktop") == "desktop" and t.get("allowed_for_users", True):
+                    if t.get("id") and t["id"] != desktop_theme:
+                        installed_themes.append(
+                            ensure_theme_installed(t["id"], "desktop", catalog, look_and_feel_dir=look_and_feel_dir, sddm_themes_dir=sddm_themes_dir)
+                        )
+
     apply_kde_x11_baseline(
         config_dir or ACTIVE_PROFILE_DIR,
         sddm_conf_dir=sddm_conf_dir,
@@ -339,6 +493,24 @@ def apply_desktop_policy(
         elif autostart_file.exists():
             autostart_file.unlink()
 
+    # Sauvegarder la politique active + installer l'autostart d'application sur comptes existants
+    cache_path = policy_cache_file or Path(os.getenv("LYUX_ACTIVE_POLICY_FILE", "/var/lib/lyux/active-desktop-policy.json"))
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cached_payload = {
+        **policy,
+        "resolved_wallpaper_path": str(wp_path) if wp_path else "",
+        "resolved_taskbar_launchers": taskbar_launchers,
+    }
+    cache_path.write_text(json.dumps(cached_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.chmod(cache_path, 0o644)
+
+    session_apply_desktop = target_autostart / "lyux-session-apply.desktop"
+    session_apply_desktop.write_text(
+        "[Desktop Entry]\nType=Application\nName=LyuX Desktop Policy Sync\nExec=/usr/bin/python3 /opt/lyux/apps/enrollment/src/profile_applier.py --apply-user-session\nX-GNOME-Autostart-enabled=true\nOnlyShowIn=KDE;\n",
+        encoding="utf-8",
+    )
+    os.chmod(session_apply_desktop, 0o644)
+
     return {
         "login_theme": login_theme,
         "kdeglobals": str(kdeglobals),
@@ -347,7 +519,76 @@ def apply_desktop_policy(
         "taskbar_launchers": taskbar_launchers,
         "welcome_mode": wa_mode,
         "wallpaper_path": str(wp_path) if wp_path else "",
+        "themes": installed_themes,
+        "policy_cache_file": str(cache_path),
     }
+
+
+def apply_user_session_policy(
+    *,
+    home_dir: Optional[Path] = None,
+    policy_cache_file: Optional[Path] = None,
+    skel_desktop_dir: Optional[Path] = None,
+    skel_config_dir: Optional[Path] = None,
+    run_kde_tools: bool = True,
+) -> Dict[str, Any]:
+    """Applique la politique bureau aux sessions utilisateur existantes ($HOME/.config et Bureau)."""
+    home = Path(home_dir) if home_dir else Path.home()
+    cache_path = policy_cache_file or Path(os.getenv("LYUX_ACTIVE_POLICY_FILE", "/var/lib/lyux/active-desktop-policy.json"))
+    if not cache_path.is_file():
+        return {"ok": False, "reason": "no_cached_policy"}
+    policy = json.loads(cache_path.read_text(encoding="utf-8"))
+
+    # 1. Synchroniser les raccourcis LyuX dans ~/Desktop et ~/Bureau (si présent)
+    src_desktop = skel_desktop_dir or Path("/etc/skel/Desktop")
+    synced_desktops: List[str] = []
+    for dname in ("Desktop", "Bureau"):
+        user_desk = home / dname
+        if dname == "Bureau" and not user_desk.exists():
+            continue
+        user_desk.mkdir(parents=True, exist_ok=True)
+        for old in user_desk.glob("lyux-*.desktop"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        if src_desktop.is_dir():
+            for item in src_desktop.glob("lyux-*.desktop"):
+                dest = user_desk / item.name
+                shutil.copy2(item, dest)
+                os.chmod(dest, 0o644)
+                synced_desktops.append(str(dest))
+
+    # 2. Copier la configuration barre/fond Plasma dans ~/.config si absente ou si politique verrouillée
+    user_cfg = home / ".config"
+    user_cfg.mkdir(parents=True, exist_ok=True)
+    src_cfg = skel_config_dir or Path("/etc/skel/.config")
+    src_rc = src_cfg / "plasma-org.kde.plasma.desktop-appletsrc"
+    wp = policy.get("wallpaper") if isinstance(policy.get("wallpaper"), dict) else {}
+    kiosk = policy.get("kiosk_restrictions") or {}
+    if src_rc.is_file() and (not (user_cfg / "plasma-org.kde.plasma.desktop-appletsrc").exists() or wp.get("locked", True) or kiosk.get("lock_panels", True)):
+        shutil.copy2(src_rc, user_cfg / "plasma-org.kde.plasma.desktop-appletsrc")
+
+    # 3. Exécuter les outils KDE natifs dans la session graphique active si disponibles
+    desktop_theme = str(policy.get("desktop_theme") or "lyux-ocean").strip()
+    theme_mode = policy.get("desktop_theme_mode") or ("preset_list" if policy.get("desktop_theme_policy") == "unlocked" else "forced")
+    wp_path = str(policy.get("resolved_wallpaper_path") or "").strip()
+    tools_run: List[str] = []
+    if run_kde_tools:
+        if theme_mode == "forced" and shutil.which("lookandfeeltool"):
+            try:
+                subprocess.run(["lookandfeeltool", "-a", desktop_theme], capture_output=True, timeout=5)
+                tools_run.append(f"lookandfeeltool:{desktop_theme}")
+            except Exception:
+                pass
+        if wp_path and Path(wp_path).is_file() and wp.get("locked", True) and shutil.which("plasma-apply-wallpaperimage"):
+            try:
+                subprocess.run(["plasma-apply-wallpaperimage", wp_path], capture_output=True, timeout=5)
+                tools_run.append(f"wallpaper:{wp_path}")
+            except Exception:
+                pass
+
+    return {"ok": True, "synced_desktops": synced_desktops, "tools_run": tools_run}
 
 
 def report_profile_status(
@@ -521,3 +762,11 @@ def sync_and_apply_profile(
         "profile_id": manifest["profile_id"],
         "installed_packages": installed_pkgs,
     }
+
+
+if __name__ == "__main__":
+    import sys
+
+    if "--apply-user-session" in sys.argv:
+        res = apply_user_session_policy()
+        raise SystemExit(0 if res.get("ok") else 1)
