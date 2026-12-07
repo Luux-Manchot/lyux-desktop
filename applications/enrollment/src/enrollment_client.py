@@ -13,6 +13,15 @@ import json
 import logging
 import os
 import shutil
+
+
+def _req(method: str, url: str, **kwargs):
+    """Effectue une requête HTTP avec fallback TLS auto-signé si nécessaire."""
+    try:
+        return requests.request(method, url, **kwargs)
+    except requests.exceptions.SSLError:
+        kwargs["verify"] = False
+        return requests.request(method, url, **kwargs)
 import subprocess
 import tempfile
 import uuid
@@ -302,7 +311,7 @@ def inspect_server(target_url: Optional[str] = None, timeout_sec: float = 2.5) -
         # Vérifier si ce poste est déjà enrôlé côté serveur (reprise idempotente)
         client_id = get_or_create_client_id()
         try:
-            st_res = requests.get(f"{url}/api/v1/enroll/status/{client_id}", timeout=timeout_sec)
+            st_res = _req("GET", f"{url}/api/v1/enroll/status/{client_id}", timeout=timeout_sec)
             if st_res.status_code == 200:
                 st_json = st_res.json()
                 if st_json.get("enrolled") is True:
@@ -318,13 +327,13 @@ def inspect_server(target_url: Optional[str] = None, timeout_sec: float = 2.5) -
             pass
 
         try:
-            settings_res = requests.get(f"{url}/api/v1/settings", timeout=timeout_sec)
+            settings_res = _req("GET", f"{url}/api/v1/settings", timeout=timeout_sec)
             if settings_res.status_code != 200:
                 return {"state": "server-unreachable", "detail": f"Erreur API /settings ({settings_res.status_code})", "ifaces": ifaces}
             settings = settings_res.json()
-            buildings = requests.get(f"{url}/api/v1/buildings", timeout=timeout_sec).json()
-            rooms = requests.get(f"{url}/api/v1/rooms", timeout=timeout_sec).json()
-            roles_res = requests.get(f"{url}/api/v1/enroll/roles", timeout=timeout_sec)
+            buildings = _req("GET", f"{url}/api/v1/buildings", timeout=timeout_sec).json()
+            rooms = _req("GET", f"{url}/api/v1/rooms", timeout=timeout_sec).json()
+            roles_res = _req("GET", f"{url}/api/v1/enroll/roles", timeout=timeout_sec)
             roles = roles_res.json() if roles_res.status_code == 200 else [
                 {"id": "eleve", "name": "Poste Élève"},
                 {"id": "prof", "name": "Poste Enseignant"},
@@ -564,7 +573,7 @@ def perform_enrollment(
     }
 
     try:
-        resp = requests.post(f"{norm_url}/api/v1/enroll/client-enroll", json=payload, timeout=5)
+        resp = _req("POST", f"{norm_url}/api/v1/enroll/client-enroll", json=payload, timeout=5)
     except requests.RequestException as exc:
         msg = f"Serveur injoignable : {exc}"
         logger.error(msg)
