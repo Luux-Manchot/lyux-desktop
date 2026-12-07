@@ -512,6 +512,7 @@ def perform_enrollment(
     hostname: str,
     role: str = "eleve",
     *,
+    ssh_enabled: bool = False,
     state_file: Optional[Path] = None,
     enrolled_file: Optional[Path] = None,
     first_boot_flag: Optional[Path] = None,
@@ -559,6 +560,7 @@ def perform_enrollment(
         "mac_address": mac,
         "ip_address": "",
         "role": role,
+        "ssh_enabled": bool(ssh_enabled),
     }
 
     try:
@@ -613,6 +615,7 @@ def perform_enrollment(
         "profile": profile,
         "signature": signature,
         "enrolled_at": machine.get("enrolled_at", ""),
+        "ssh_enabled": bool(ssh_enabled),
         "enrollment_pending": False,
     }
     _atomic_write_json(enr_file, enrolled_record)
@@ -647,6 +650,22 @@ def perform_enrollment(
             pass
         # Configurer PAM + NSS + timer au moment de l'enrôlement
         _configure_pam_nss_after_enrollment(norm_url)
+        # Configurer l'administration SSH nominative par CA serveur si autorisée
+        try:
+            try:
+                from ssh_trust import configure_server_ssh_trust, disable_ssh_trust
+            except ImportError:
+                from .ssh_trust import configure_server_ssh_trust, disable_ssh_trust
+            if ssh_enabled:
+                ok_ssh, msg_ssh = configure_server_ssh_trust(norm_url, apply_system=True)
+                if not ok_ssh:
+                    logger.warning("Configuration SSH CA échouée : %s", msg_ssh)
+                else:
+                    logger.info(msg_ssh)
+            else:
+                disable_ssh_trust(apply_system=False)
+        except Exception as exc:
+            logger.warning("Erreur configuration SSH CA : %s", exc)
 
     if fb_flag.exists():
         try:
