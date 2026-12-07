@@ -3,6 +3,7 @@ import os
 import re
 import socket
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -25,6 +26,33 @@ def _default_gateway_ip() -> Optional[str]:
     return None
 
 
+def _scan_local_subnet_https() -> List[str]:
+    """Détecte rapidement les hôtes du sous-réseau local (/24) avec le port 443 ouvert."""
+    found: List[str] = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 80))
+        local_ip = s.getsockname()[0]
+        s.close()
+        net = ipaddress.IPv4Network(f"{local_ip}/24", strict=False)
+        hosts = [str(ip) for ip in net.hosts() if str(ip) != local_ip]
+
+        def _check(ip: str) -> Optional[str]:
+            try:
+                with socket.create_connection((ip, 443), timeout=0.25):
+                    return f"https://{ip}"
+            except OSError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=32) as pool:
+            for res in pool.map(_check, hosts):
+                if res:
+                    found.append(res)
+    except Exception:
+        pass
+    return found
+
+
 def get_candidate_server_urls() -> List[str]:
     """Construit dynamiquement la liste des cibles possibles sans IP d'établissement."""
     candidates: List[str] = []
@@ -37,7 +65,11 @@ def get_candidate_server_urls() -> List[str]:
         candidates.append(f"https://{gw}:8443")
     candidates.extend([
         "https://lyux-server",
+        "https://lyux-server.local",
         "https://api.lyux.lan",
+    ])
+    candidates.extend(_scan_local_subnet_https())
+    candidates.extend([
         "http://127.0.0.1:8000",
         "http://localhost:8000",
     ])
