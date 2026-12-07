@@ -119,7 +119,10 @@ def probe_server_health(server_url: str, timeout_sec: float = 2.0) -> Tuple[str,
     - 'server-unreachable' : hôte injoignable ou timeout
     """
     try:
-        res = requests.get(f"{server_url.rstrip('/')}/health", timeout=timeout_sec)
+        try:
+            res = requests.get(f"{server_url.rstrip('/')}/health", timeout=timeout_sec)
+        except requests.exceptions.SSLError:
+            res = requests.get(f"{server_url.rstrip('/')}/health", timeout=timeout_sec, verify=False)
         if res.status_code != 200:
             return "api-error", {"detail": f"HTTP {res.status_code}"}
         data = res.json()
