@@ -49,7 +49,7 @@ jobs:
           echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
 
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y xorriso isolinux syslinux-common curl
+        run: sudo apt-get update && sudo apt-get install -y xorriso isolinux syslinux-common curl debian-keyring
 
       - name: Cache Debian netinst ISO
         uses: actions/cache@v4
