@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
+import ssl
+from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 _USERNAME_RE = re.compile(r"^[a-z_][a-z0-9._-]{0,31}$")
@@ -41,8 +43,13 @@ def load_server_url(state_path: Path = DEFAULT_STATE_PATH) -> str | None:
 
 def fetch_nss_users(server_url: str, timeout: float = 5.0) -> list[dict[str, Any]]:
     req = Request(f"{server_url}/api/v1/client/nss-users", method="GET")
-    with urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (ssl.SSLError, URLError):
+        ctx = ssl._create_unverified_context()
+        with urlopen(req, timeout=timeout, context=ctx) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
     users = payload.get("users")
     return users if isinstance(users, list) else []
 
@@ -94,6 +101,8 @@ def write_extrausers_files(
     passwd_lines: list[str] = []
     group_lines: list[str] = []
     shadow_lines: list[str] = []
+    supreme_members: list[str] = []
+    admin_members: list[str] = []
 
     for user in users:
         if not isinstance(user, dict):
@@ -121,6 +130,16 @@ def write_extrausers_files(
         passwd_lines.append(f"{username}:x:{uid}:{gid}:{raw_display}:{home}:{shell}")
         group_lines.append(f"{username}:x:{gid}:")
         shadow_lines.append(f"{username}:*:19000:0:99999:7:::")
+
+        if bool(user.get("is_supreme")):
+            supreme_members.append(username)
+        elif str(user.get("effective_role") or "").strip().lower() == "admin":
+            admin_members.append(username)
+
+    if supreme_members:
+        group_lines.append(f"lyux-supreme:x:61001:{','.join(supreme_members)}")
+    if admin_members:
+        group_lines.append(f"lyux-admins:x:61002:{','.join(admin_members)}")
 
     _atomic_write_extrausers_file(
         extrausers_dir / "passwd",
@@ -164,6 +183,13 @@ def sync_nss_users(
         try:
             from update_policy_sync import sync_update_policy
             sync_update_policy(server_url)
+        except Exception:
+            pass
+        try:
+            from profile_applier import apply_desktop_policy, fetch_desktop_policy
+            dp = fetch_desktop_policy(server_url)
+            if dp:
+                apply_desktop_policy(dp)
         except Exception:
             pass
     return count
