@@ -403,7 +403,7 @@ def _install_pam_auth_hook(pam_auth_path: Path, hook_path: str) -> bool:
     backup_path = pam_auth_path.with_name(f"{pam_auth_path.name}.lyux.bak")
     if not backup_path.exists():
         shutil.copy2(pam_auth_path, backup_path)
-    hook_line = f"auth [success=ok default=ignore] pam_exec.so expose_authtok quiet {hook_path}\n"
+    hook_line = f"auth [success=done default=ignore] pam_exec.so expose_authtok quiet {hook_path}\n"
     _atomic_write_text(pam_auth_path, hook_line + content, mode=0o644)
     return True
 

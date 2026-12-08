@@ -58,7 +58,7 @@ def test_pam_hook_excludes_admin_validates_user_uid_and_avoids_sufficient(tmp_pa
     assert changed is True
     updated = pam_auth.read_text(encoding="utf-8")
     assert "sufficient" not in updated
-    assert "[success=ok default=ignore]" in updated
+    assert "[success=done default=ignore]" in updated
     assert (tmp_path / "common-auth.lyux.bak").exists()
 
     # 2. lyux-admin et noms hostiles refusés avant tout appel réseau
