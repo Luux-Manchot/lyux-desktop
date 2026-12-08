@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=LyuX Desktop Initializer
+Comment=Applique les défauts de bureau au premier login (non bloquant)
+Exec=/usr/bin/python3 /opt/lyux/apps/enrollment/src/desktop_defaults.py
+OnlyShowIn=KDE;
+X-KDE-autostart-phase=1
+NoDisplay=true
