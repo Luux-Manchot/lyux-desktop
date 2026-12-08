@@ -15,6 +15,15 @@ jobs:
         with:
           path: lyux-desktop
 
+      # Les specs partagees (PROJECT.md, ROADMAP.md, ...) vivent dans le depot
+      # Luux-Manchot/.github. Les tests e2e les lisent depuis <workspace>/.github/docs.
+      - name: Checkout .github (specs partagees)
+        uses: actions/checkout@v4
+        with:
+          repository: Luux-Manchot/.github
+          ref: main
+          path: .github
+
       # Les tests de lyux-desktop chargent l'API de lyux-server et des fichiers
       # d'os-builder : il faut reconstituer l'arborescence monorepo locale.
       - name: Checkout lyux-server (tests croisés)
