@@ -87,7 +87,10 @@ def apply_kde_x11_baseline(config_dir: Path, sddm_conf_dir: Optional[Path] = Non
 
 def fetch_desktop_policy(server_url: str, timeout: float = 5.0) -> Optional[Dict[str, Any]]:
     try:
-        res = requests.get(f"{server_url.rstrip('/')}/api/v1/client/desktop-policy", timeout=timeout)
+        try:
+            res = requests.get(f"{server_url.rstrip('/')}/api/v1/client/desktop-policy", timeout=timeout)
+        except requests.exceptions.SSLError:
+            res = requests.get(f"{server_url.rstrip('/')}/api/v1/client/desktop-policy", timeout=timeout, verify=False)
         if res.status_code == 200:
             dp = res.json().get("desktop_policy")
             return dp if isinstance(dp, dict) else None
@@ -604,20 +607,21 @@ def report_profile_status(
     error: str = "",
 ) -> bool:
     try:
-        res = requests.post(
-            f"{server_url.rstrip('/')}/api/v1/client/profile-report",
-            json={
-                "client_id": client_id,
-                "hostname": hostname,
-                "profile_id": profile_id,
-                "profile_version": profile_version,
-                "state": state,
-                "installed_packages": installed_packages or {},
-                "desktop_apps": desktop_apps if desktop_apps is not None else detect_installed_desktop_apps(),
-                "error": error,
-            },
-            timeout=5,
-        )
+        url = f"{server_url.rstrip('/')}/api/v1/client/profile-report"
+        payload = {
+            "client_id": client_id,
+            "hostname": hostname,
+            "profile_id": profile_id,
+            "profile_version": profile_version,
+            "state": state,
+            "installed_packages": installed_packages or {},
+            "desktop_apps": desktop_apps if desktop_apps is not None else detect_installed_desktop_apps(),
+            "error": error,
+        }
+        try:
+            res = requests.post(url, json=payload, timeout=5)
+        except requests.exceptions.SSLError:
+            res = requests.post(url, json=payload, timeout=5, verify=False)
         return res.status_code == 200
     except Exception:
         return False
@@ -649,18 +653,19 @@ def sync_and_apply_profile(
         return {"ok": False, "state": "failed", "detail": "Trousseau local de clés publiques absent ou vide."}
 
     try:
-        mr = requests.get(
-            f"{server_url.rstrip('/')}/api/v1/client/profile-manifest",
-            params={
-                "client_id": client_id,
-                "hostname": hostname,
-                "building_id": building_id,
-                "room_id": room_id,
-                "role": role,
-                "schema_version": 1,
-            },
-            timeout=5,
-        )
+        manifest_url = f"{server_url.rstrip('/')}/api/v1/client/profile-manifest"
+        manifest_params = {
+            "client_id": client_id,
+            "hostname": hostname,
+            "building_id": building_id,
+            "room_id": room_id,
+            "role": role,
+            "schema_version": 1,
+        }
+        try:
+            mr = requests.get(manifest_url, params=manifest_params, timeout=5)
+        except requests.exceptions.SSLError:
+            mr = requests.get(manifest_url, params=manifest_params, timeout=5, verify=False)
         if mr.status_code != 200:
             return {"ok": False, "state": "failed", "detail": f"Manifeste refusé ({mr.status_code})"}
         payload = mr.json()

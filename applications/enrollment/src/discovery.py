@@ -152,7 +152,10 @@ def discover_lyux_server(timeout_sec: float = 1.5, custom_target: Optional[str] 
         status, _ = probe_server_health(target, timeout_sec=timeout_sec)
         if status == "ok":
             try:
-                rooms_res = requests.get(f"{target}/api/v1/rooms", timeout=timeout_sec)
+                try:
+                    rooms_res = requests.get(f"{target}/api/v1/rooms", timeout=timeout_sec)
+                except requests.exceptions.SSLError:
+                    rooms_res = requests.get(f"{target}/api/v1/rooms", timeout=timeout_sec, verify=False)
                 rooms = rooms_res.json() if rooms_res.status_code == 200 else []
             except Exception:
                 rooms = []

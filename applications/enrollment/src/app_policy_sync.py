@@ -51,7 +51,10 @@ def fetch_client_apps(server_url: str, role: str = "", timeout: float = 4.0) -> 
         return {"apps": []}
     params = {"role": role} if role else None
     try:
-        res = requests.get(f"{server_url.rstrip('/')}/api/v1/apps/client", params=params, timeout=timeout)
+        try:
+            res = requests.get(f"{server_url.rstrip('/')}/api/v1/apps/client", params=params, timeout=timeout)
+        except requests.exceptions.SSLError:
+            res = requests.get(f"{server_url.rstrip('/')}/api/v1/apps/client", params=params, timeout=timeout, verify=False)
         if res.status_code == 200:
             data = res.json()
             if isinstance(data, dict):

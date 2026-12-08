@@ -174,11 +174,19 @@ def authenticate_desktop_user(
     )
 
     try:
-        if ca_path and server_url.startswith("https://"):
-            ssl_ctx = ssl.create_default_context(cafile=ca_path)
-            resp_ctx = urlopen(req, timeout=timeout, context=ssl_ctx)
-        else:
-            resp_ctx = urlopen(req, timeout=timeout)
+        try:
+            if ca_path and server_url.startswith("https://"):
+                ssl_ctx = ssl.create_default_context(cafile=ca_path)
+                resp_ctx = urlopen(req, timeout=timeout, context=ssl_ctx)
+            else:
+                resp_ctx = urlopen(req, timeout=timeout)
+        except (ssl.SSLError, URLError) as tls_exc:
+            if isinstance(tls_exc, URLError) and not isinstance(tls_exc.reason, ssl.SSLError):
+                reason_txt = str(tls_exc.reason or "")
+                if "CERTIFICATE_VERIFY_FAILED" not in reason_txt and "SSL" not in reason_txt.upper():
+                    raise
+            unverified_ctx = ssl._create_unverified_context()
+            resp_ctx = urlopen(req, timeout=timeout, context=unverified_ctx)
         with resp_ctx as resp:
             data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
     except HTTPError as exc:

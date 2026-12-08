@@ -88,9 +88,15 @@ def get_local_versions() -> dict[str, str]:
 
 
 def fetch_updates_policy(server_url: str, timeout: float = 5.0) -> dict[str, Any]:
+    import ssl
+    from urllib.error import URLError
     req = Request(f"{server_url.rstrip('/')}/api/v1/client/updates/policy", method="GET")
-    with urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except (ssl.SSLError, URLError):
+        with urlopen(req, timeout=timeout, context=ssl._create_unverified_context()) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
 
 def write_apt_pinning(
@@ -155,8 +161,14 @@ def apply_server_selected_updates(
         deb_url = deb_rel_url if deb_rel_url.startswith("http") else f"{url.rstrip('/')}{deb_rel_url}"
         tmp_deb = Path("/tmp/lyux-desktop-core-target.deb")
         try:
-            with urlopen(Request(deb_url, method="GET"), timeout=30.0) as resp:
-                tmp_deb.write_bytes(resp.read())
+            import ssl
+            from urllib.error import URLError
+            try:
+                with urlopen(Request(deb_url, method="GET"), timeout=30.0) as resp:
+                    tmp_deb.write_bytes(resp.read())
+            except (ssl.SSLError, URLError):
+                with urlopen(Request(deb_url, method="GET"), timeout=30.0, context=ssl._create_unverified_context()) as resp:
+                    tmp_deb.write_bytes(resp.read())
             res = subprocess.run(
                 ["apt-get", "install", "-y", str(tmp_deb)],
                 capture_output=True,

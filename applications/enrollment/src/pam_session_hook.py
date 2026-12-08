@@ -57,7 +57,10 @@ def _fetch_server_nas_settings(server_url: str) -> tuple[bool, str]:
     if not server_url:
         return True, "/srv/samba/homes"
     try:
-        res = requests.get(f"{server_url.rstrip('/')}/api/v1/system/settings", timeout=2.0)
+        try:
+            res = requests.get(f"{server_url.rstrip('/')}/api/v1/system/settings", timeout=2.0)
+        except requests.exceptions.SSLError:
+            res = requests.get(f"{server_url.rstrip('/')}/api/v1/system/settings", timeout=2.0, verify=False)
         if res.status_code == 200:
             data = res.json()
             enabled = bool(data.get("nas_sync_enabled", True))

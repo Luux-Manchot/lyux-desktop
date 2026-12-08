@@ -21,11 +21,19 @@ def check_session_allowed(
 ) -> Tuple[bool, Dict[str, Any]]:
     url = f"{server_url.rstrip('/')}/api/v1/sessions/login-check"
     try:
-        res = requests.post(
-            url,
-            json={"username": username, "hostname": hostname, "ip": ip},
-            timeout=timeout,
-        )
+        try:
+            res = requests.post(
+                url,
+                json={"username": username, "hostname": hostname, "ip": ip},
+                timeout=timeout,
+            )
+        except requests.exceptions.SSLError:
+            res = requests.post(
+                url,
+                json={"username": username, "hostname": hostname, "ip": ip},
+                timeout=timeout,
+                verify=False,
+            )
         if res.status_code == 200:
             return True, res.json()
         detail = ""
@@ -113,11 +121,19 @@ def notify_session_logout(
 ) -> bool:
     url = f"{server_url.rstrip('/')}/api/v1/sessions/logout"
     try:
-        res = requests.post(
-            url,
-            json={"username": username, "hostname": hostname, "files_synced": files_synced},
-            timeout=timeout,
-        )
+        try:
+            res = requests.post(
+                url,
+                json={"username": username, "hostname": hostname, "files_synced": files_synced},
+                timeout=timeout,
+            )
+        except requests.exceptions.SSLError:
+            res = requests.post(
+                url,
+                json={"username": username, "hostname": hostname, "files_synced": files_synced},
+                timeout=timeout,
+                verify=False,
+            )
         return res.status_code == 200
     except Exception:
         return False

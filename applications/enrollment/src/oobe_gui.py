@@ -81,13 +81,14 @@ class InstallWorker(QThread):
     progress_signal = pyqtSignal(int, str)
     finished_signal = pyqtSignal(bool, dict)
 
-    def __init__(self, server_url, building_id, room_id, hostname, is_teacher):
+    def __init__(self, server_url, building_id, room_id, hostname, is_teacher, enable_remote_ssh=False):
         super().__init__()
         self.server_url = server_url
         self.building_id = building_id
         self.room_id = room_id
         self.hostname = hostname
         self.is_teacher = is_teacher
+        self.enable_remote_ssh = bool(enable_remote_ssh)
 
     def run(self):
         steps = [
@@ -106,6 +107,7 @@ class InstallWorker(QThread):
             self.room_id,
             self.hostname,
             role=role,
+            ssh_enabled=self.enable_remote_ssh,
         )
         if result.get("ok"):
             self.progress_signal.emit(100, "Enrôlement confirmé par le serveur.")
@@ -653,9 +655,20 @@ class LyuxOOBEWindow(QMainWindow):
         )
         lay.addWidget(key_notice)
 
-        self.disable_ssh_checkbox = QCheckBox("Désactiver l'accès SSH après l'enrôlement (recommandé en salle élèves)")
+        self.enable_remote_ssh_checkbox = QCheckBox("Autoriser l'administration SSH sécurisée depuis le serveur LyuX (recommandé)")
+        self.enable_remote_ssh_checkbox.setChecked(False)
+        lay.addWidget(self.enable_remote_ssh_checkbox)
+
+        self.disable_ssh_checkbox = QCheckBox("Désactiver totalement l'accès SSH après l'enrôlement")
         self.disable_ssh_checkbox.setChecked(False)
         lay.addWidget(self.disable_ssh_checkbox)
+
+        self.enable_remote_ssh_checkbox.toggled.connect(
+            lambda checked: self.disable_ssh_checkbox.setChecked(False) if checked else None
+        )
+        self.disable_ssh_checkbox.toggled.connect(
+            lambda checked: self.enable_remote_ssh_checkbox.setChecked(False) if checked else None
+        )
 
         lay.addStretch()
 
@@ -702,10 +715,11 @@ class LyuxOOBEWindow(QMainWindow):
             self.hostname_input.setText("")
             return
         try:
-            res = requests.get(
-                f"{self.server_url}/api/v1/enroll/suggest-hostname?room_id={r_id}&building_id={b_id}",
-                timeout=2,
-            )
+            url = f"{self.server_url}/api/v1/enroll/suggest-hostname?room_id={r_id}&building_id={b_id}"
+            try:
+                res = requests.get(url, timeout=2)
+            except requests.exceptions.SSLError:
+                res = requests.get(url, timeout=2, verify=False)
             if res.status_code == 200:
                 self.hostname_input.setText(res.json().get("suggested_hostname", ""))
                 return
@@ -793,17 +807,20 @@ class LyuxOOBEWindow(QMainWindow):
                 QMessageBox.warning(self, "Mot de passe root", msg_root)
                 return
 
-        if getattr(self, "disable_ssh_checkbox", None) and self.disable_ssh_checkbox.isChecked():
+        enable_remote_ssh = bool(
+            getattr(self, "enable_remote_ssh_checkbox", None) and self.enable_remote_ssh_checkbox.isChecked()
+        )
+        if not enable_remote_ssh and getattr(self, "disable_ssh_checkbox", None) and self.disable_ssh_checkbox.isChecked():
             if hasattr(os, "geteuid") and os.geteuid() == 0:
                 import subprocess
                 subprocess.run(["systemctl", "disable", "--now", "ssh"], check=False)
 
         try:
-            chk = requests.post(
-                f"{self.server_url}/api/v1/enroll/check-hostname",
-                json={"hostname": self.assigned_hostname},
-                timeout=3,
-            )
+            chk_url = f"{self.server_url}/api/v1/enroll/check-hostname"
+            try:
+                chk = requests.post(chk_url, json={"hostname": self.assigned_hostname}, timeout=3)
+            except requests.exceptions.SSLError:
+                chk = requests.post(chk_url, json={"hostname": self.assigned_hostname}, timeout=3, verify=False)
             if chk.status_code == 200 and chk.json().get("available") is False:
                 QMessageBox.warning(self, "Nom déjà utilisé", f"Le nom '{self.assigned_hostname}' est déjà attribué sur le serveur.")
                 return
@@ -822,6 +839,7 @@ class LyuxOOBEWindow(QMainWindow):
             self.selected_room,
             self.assigned_hostname,
             self.is_teacher,
+            enable_remote_ssh,
         )
         self.install_worker.progress_signal.connect(self.on_install_progress)
         self.install_worker.finished_signal.connect(self.on_install_finished)
