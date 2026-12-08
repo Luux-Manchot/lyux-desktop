@@ -54,7 +54,7 @@ void LyuxUpdatesKcm::refresh()
         });
 
     proc->start(QStringLiteral("python3"), {
-        QStringLiteral("/opt/lyux/apps/enrollment/src/update_policy_sync.py"),
+        QStringLiteral("/opt/lyux/apps/enrollment/scripts/lyux-apply-updates.sh"),
         QStringLiteral("--json")
     });
 }

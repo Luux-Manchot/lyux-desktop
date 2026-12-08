@@ -27,11 +27,52 @@ from PyQt6.QtWidgets import (
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from update_policy_sync import (  # noqa: E402
-    fetch_updates_policy,
-    get_local_versions,
-    load_server_url,
-)
+import json
+import os
+import subprocess
+from urllib.request import Request, urlopen
+
+DEFAULT_STATE_PATH = Path(os.environ.get("LYUX_ENROLLMENT_STATE", "/var/lib/lyux/enrollment-state.json"))
+DEFAULT_LYUX_VERSION_FILE = Path(os.environ.get("LYUX_VERSION_FILE", "/opt/lyux/VERSION"))
+
+
+def load_server_url(state_path: Path = DEFAULT_STATE_PATH) -> str | None:
+    if not state_path.exists():
+        return None
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    url = str(data.get("server_url") or "").strip().rstrip("/")
+    return url or None
+
+
+def _run_cmd_output(cmd: list[str], timeout: float = 5.0) -> str:
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if res.returncode == 0:
+            return res.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
+def get_local_versions() -> dict[str, str]:
+    debian_ver = "Inconnue"
+    deb_path = Path("/etc/debian_version")
+    if deb_path.exists():
+        debian_ver = deb_path.read_text(encoding="utf-8", errors="replace").strip() or "Inconnue"
+    kde_ver = _run_cmd_output(["dpkg-query", "-W", "-f=${Version}", "plasma-desktop"]) or "Non installé"
+    lyux_ver = _run_cmd_output(["dpkg-query", "-W", "-f=${Version}", "lyux-desktop-core"])
+    if not lyux_ver and DEFAULT_LYUX_VERSION_FILE.exists():
+        lyux_ver = DEFAULT_LYUX_VERSION_FILE.read_text(encoding="utf-8", errors="replace").strip()
+    return {"debian": debian_ver, "kde": kde_ver, "lyux": lyux_ver or "Inconnue"}
+
+
+def fetch_updates_policy(server_url: str, timeout: float = 5.0) -> dict:
+    req = Request(f"{server_url.rstrip('/')}/api/v1/client/updates/policy", method="GET")
+    with urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 class UpdateApplyWorker(QThread):

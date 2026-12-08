@@ -93,7 +93,7 @@ def check_hostname_available(server_url: str, hostname: str) -> bool:
         pass
     return True
 
-def run_enrollment(server_url: str, building_id: str, room_id: str, hostname: str, is_teacher: bool = False):
+def run_enrollment(server_url: str, building_id: str, room_id: str, hostname: str, is_teacher: bool = False, enable_ssh: bool = False):
     console.print(Panel.fit(
         "[bold cyan]LyuX Enrollment — Initialisation du Poste Client[/bold cyan]\n"
         "[dim]Opération Manchot — Affectation Bâtiment & Salle[/dim]",
@@ -102,7 +102,7 @@ def run_enrollment(server_url: str, building_id: str, room_id: str, hostname: st
 
     if perform_enrollment is not None:
         role = "prof" if is_teacher else "eleve"
-        res = perform_enrollment(server_url, building_id, room_id, hostname, role=role)
+        res = perform_enrollment(server_url, building_id, room_id, hostname, role=role, ssh_enabled=enable_ssh)
         if not res.get("ok"):
             console.print(f"[bold red]{res.get('detail', 'Enrôlement refusé')}[/bold red]")
             return False
@@ -238,10 +238,11 @@ def interactive_mode():
     suggested = get_suggested_hostname(server_url, room_id, building_id)
     hostname = Prompt.ask("Nom de l'ordinateur", default=suggested).strip()
     is_teacher = Confirm.ask("S'agit-il du poste enseignant principal de la salle ?", default=False)
+    enable_ssh = Confirm.ask("Autoriser l'administration SSH sécurisée depuis le serveur LyuX ?", default=False)
 
     force_admin_password_change()
 
-    if run_enrollment(server_url, building_id, room_id, hostname, is_teacher):
+    if run_enrollment(server_url, building_id, room_id, hostname, is_teacher, enable_ssh=enable_ssh):
         try:
             os.remove(FIRST_BOOT_FLAG)
         except Exception:
@@ -267,11 +268,12 @@ if __name__ == "__main__":
     parser.add_argument("--room", help="Identifiant de la salle (ex: C14)")
     parser.add_argument("--hostname", help="Nom unique de la machine (ex: C14-PC03)")
     parser.add_argument("--teacher", action="store_true", help="Poste enseignant")
+    parser.add_argument("--enable-ssh", action="store_true", help="Autoriser l'administration SSH depuis le serveur")
 
     args = parser.parse_args()
 
     if args.server and args.building and args.room and args.hostname:
-        if not run_enrollment(args.server, args.building, args.room, args.hostname, args.teacher):
+        if not run_enrollment(args.server, args.building, args.room, args.hostname, args.teacher, enable_ssh=args.enable_ssh):
             sys.exit(1)
     else:
         interactive_mode()

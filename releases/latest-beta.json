@@ -1,26 +1,26 @@
 {
   "schema": "lyux-release-manifest",
   "schema_version": 1,
-  "version": "0.5.0-beta.4",
+  "version": "0.6.5-local",
   "channel": "beta",
   "prerelease": true,
-  "published_at": "2026-11-27T13:09:04+00:00",
+  "published_at": "2026-12-06T20:37:37+00:00",
   "components": {
-    "lyux_desktop": "0.5.0-beta.4",
-    "lyux_server": "0.5.0-beta.4",
-    "os_builder": "0.5.0-beta.4",
+    "lyux_desktop": "0.6.5-local",
+    "lyux_server": "0.1.0",
+    "os_builder": "0.6.3",
     "debian_target": "13.8",
     "kde_target": "6.3"
   },
   "deb_package": {
-    "filename": "lyux-desktop-core_0.5.0-beta.4_all.deb",
-    "sha256": "5241fac12385ef97b1cfecabc8b8d96161254962b8d22b8a603c50cf6398becc",
-    "size_bytes": 33358
+    "filename": "lyux-desktop-core_0.6.5-local_all.deb",
+    "sha256": "f7ccee7595af8ba2c5e50060edd03b35d755afa6312ba23ddfa78c387e8da5e2",
+    "size_bytes": 67768
   },
   "iso": {
-    "filename": "lyux-desktop-0.5.0-beta.4.iso",
-    "sha256": "79b66d0096fa3b48e99a3dd1db109e2c153ca78b4129ea4262f19a16a015d10c",
-    "size_bytes": 1056327680
+    "filename": "lyux-desktop-0.6.5-local.iso",
+    "sha256": "e48cff1a1e1caeeb9d2fe8146bc8a7f702e750eed91bf6dea9c07306e1b66380",
+    "size_bytes": 1056964608
   },
-  "notes": "Release beta 0.5.0-beta.4 : correction fins de ligne LF pour scripts OOBE/PAM et normalisation ISO/.deb"
+  "notes": "Release beta LyuX 0.6.5-local"
 }
