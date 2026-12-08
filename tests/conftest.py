@@ -1,5 +1,7 @@
 import sys
 import os
+
+os.environ.setdefault("LYUX_AUTH_SECRET", "pytest-ephemeral-auth-secret-minimum-32-chars")
 import csv
 import importlib.util
 import xml.etree.ElementTree as ET
