@@ -27,8 +27,14 @@ enrollment_client = _load("enrollment_client", ENROLL_DIR / "src" / "enrollment_
 api_main = _load("lyux_server_api_main", ROOT / "lyux-server" / "lyux-server-api" / "src" / "main.py")
 
 
+import requests as _real_requests
+
+
 class _TestClientAdapter:
     """Adapte starlette.testclient.TestClient à l'interface requests.* pour les tests hors réseau."""
+
+    exceptions = _real_requests.exceptions
+    RequestException = _real_requests.RequestException
 
     def __init__(self, tc: TestClient):
         self.tc = tc
@@ -40,6 +46,10 @@ class _TestClientAdapter:
     def post(self, url: str, json=None, timeout=None, **kwargs):
         path = "/" + url.split("://", 1)[-1].split("/", 1)[1] if "://" in url else url
         return self.tc.post(path, json=json)
+
+    def request(self, method: str, url: str, json=None, timeout=None, **kwargs):
+        path = "/" + url.split("://", 1)[-1].split("/", 1)[1] if "://" in url else url
+        return self.tc.request(method, path, json=json)
 
 
 @pytest.fixture
@@ -58,23 +68,37 @@ def isolated_client_env(tmp_path, monkeypatch):
     monkeypatch.setattr(enrollment_client, "OOBE_LOG_FILE", log_file)
     monkeypatch.setenv("LYUX_STATIC_CONF", str(tmp_path / "network-static.conf"))
 
+    # Base SQLite isolée pour l'API de test
+    from sqlalchemy import create_engine as _ce
+    from sqlalchemy.orm import Session as _Sess
+    from sqlalchemy.pool import StaticPool as _SP
+    import database as api_db
+    import orm_models  # noqa: F401
+    _eng = _ce("sqlite://", connect_args={"check_same_thread": False}, poolclass=_SP)
+    api_db.Base.metadata.create_all(bind=_eng)
+
+    def _override_db():
+        with _Sess(_eng) as s:
+            yield s
+
+    api_main.app.dependency_overrides[api_db.get_db] = _override_db
+
     # Sauvegarder et restaurer l'état en mémoire de l'API
-    orig_machines = dict(api_main.ENROLLED_MACHINES)
     orig_enabled = api_main.SYSTEM_SETTINGS.get("enrollment_enabled", True)
     api_main.SYSTEM_SETTINGS["enrollment_enabled"] = True
 
-    yield {
-        "state_file": state_file,
-        "enrolled_file": enrolled_file,
-        "fb_flag": fb_flag,
-        "cid_file": cid_file,
-        "log_file": log_file,
-        "tmp_path": tmp_path,
-    }
-
-    api_main.ENROLLED_MACHINES.clear()
-    api_main.ENROLLED_MACHINES.update(orig_machines)
-    api_main.SYSTEM_SETTINGS["enrollment_enabled"] = orig_enabled
+    try:
+        yield {
+            "state_file": state_file,
+            "enrolled_file": enrolled_file,
+            "fb_flag": fb_flag,
+            "cid_file": cid_file,
+            "log_file": log_file,
+            "tmp_path": tmp_path,
+        }
+    finally:
+        api_main.app.dependency_overrides.pop(api_db.get_db, None)
+        api_main.SYSTEM_SETTINGS["enrollment_enabled"] = orig_enabled
 
 
 class TestSystemdAndNetworkScripts:
@@ -111,7 +135,8 @@ class TestDiscoveryAndValidation:
             assert "serveur.lyux.lan" not in u
 
     def test_validate_server_url_rejects_arbitrary_paths_and_schemes(self):
-        assert discovery.validate_server_url("http://10.0.2.2:8000")[0] is True
+        assert discovery.validate_server_url("https://10.0.2.2:8000")[0] is True
+        assert discovery.validate_server_url("http://127.0.0.1:8000")[0] is True
         assert discovery.validate_server_url("https://lyux.example.local:8443")[0] is True
         assert discovery.validate_server_url("ftp://lyux.local")[0] is False
         assert discovery.validate_server_url("http://lyux.local/evil.sh")[0] is False
@@ -150,11 +175,11 @@ class TestEnrollmentStateAndIdempotency:
         with patch.object(enrollment_client, "check_network_ready", return_value=(True, ["eth0"])), \
              patch.object(discovery, "requests", adapter), \
              patch.object(enrollment_client, "requests", adapter):
-            insp = enrollment_client.inspect_server("http://testserver:8000")
+            insp = enrollment_client.inspect_server("https://testserver:8000")
             assert insp["state"] == "awaiting-authorization"
 
             res = enrollment_client.perform_enrollment(
-                "http://testserver:8000", "BAT-C", "C14", "C14-PC99", "eleve",
+                "https://testserver:8000", "BAT-C", "C14", "C14-PC99", "eleve",
                 apply_system_changes=False,
             )
             assert res["ok"] is False
@@ -168,7 +193,7 @@ class TestEnrollmentStateAndIdempotency:
              patch.object(enrollment_client, "requests", adapter):
             for b, r, role in [("BAT-NOPE", "C14", "eleve"), ("BAT-C", "NOPE", "eleve"), ("BAT-C", "C14", "hacker")]:
                 res = enrollment_client.perform_enrollment(
-                    "http://testserver:8000", b, r, "C14-PC88", role,
+                    "https://testserver:8000", b, r, "C14-PC88", role,
                     apply_system_changes=False,
                 )
                 assert res["ok"] is False
@@ -176,33 +201,34 @@ class TestEnrollmentStateAndIdempotency:
         assert isolated_client_env["fb_flag"].exists()
 
     def test_idempotent_replay_and_resume_creates_single_machine(self, isolated_client_env):
-        adapter = _TestClientAdapter(TestClient(api_main.app))
-        initial_count = len(api_main.ENROLLED_MACHINES)
+        tc = TestClient(api_main.app)
+        adapter = _TestClientAdapter(tc)
+        initial_count = len(tc.get("/api/v1/machines").json())
         with patch.object(enrollment_client, "check_network_ready", return_value=(True, ["eth0"])), \
              patch.object(discovery, "requests", adapter), \
              patch.object(enrollment_client, "requests", adapter):
             res1 = enrollment_client.perform_enrollment(
-                "http://testserver:8000", "BAT-C", "C14", "C14-PC77", "eleve",
+                "https://testserver:8000", "BAT-C", "C14", "C14-PC77", "eleve",
                 apply_system_changes=False,
             )
             assert res1["ok"] is True
             assert res1["idempotent"] is False
             assert res1["signature"]
-            assert len(api_main.ENROLLED_MACHINES) == initial_count + 1
+            assert len(tc.get("/api/v1/machines").json()) == initial_count + 1
             assert isolated_client_env["enrolled_file"].exists()
             assert not isolated_client_env["fb_flag"].exists()
 
             # Rejeu de la même demande : aucun doublon créé
             res2 = enrollment_client.perform_enrollment(
-                "http://testserver:8000", "BAT-C", "C14", "C14-PC77", "eleve",
+                "https://testserver:8000", "BAT-C", "C14", "C14-PC77", "eleve",
                 apply_system_changes=False,
             )
             assert res2["ok"] is True
             assert res2["idempotent"] is True
-            assert len(api_main.ENROLLED_MACHINES) == initial_count + 1
+            assert len(tc.get("/api/v1/machines").json()) == initial_count + 1
 
             # Reprise après reboot via inspect_server
-            insp = enrollment_client.inspect_server("http://testserver:8000")
+            insp = enrollment_client.inspect_server("https://testserver:8000")
             assert insp["state"] == "enrolled"
             assert insp["machine"]["hostname"] == "C14-PC77"
 

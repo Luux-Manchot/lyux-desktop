@@ -80,9 +80,9 @@ def test_maintenance_usb_valid_duplicated_expired_revoked_and_actions(tmp_path):
     assert ok is True
     state_file = tmp_path / "state.json"
     fb_flag = tmp_path / "first-boot.flag"
-    ok_ip, norm_ip = session.repair_server_url("http://192.168.1.30:8000", state_file=state_file)
+    ok_ip, norm_ip = session.repair_server_url("https://192.168.1.30:8000", state_file=state_file)
     assert ok_ip is True
-    assert norm_ip == "http://192.168.1.30:8000"
+    assert norm_ip == "https://192.168.1.30:8000"
     assert session.trigger_reenroll(first_boot_flag=fb_flag, state_file=state_file) is True
     assert fb_flag.exists()
 
