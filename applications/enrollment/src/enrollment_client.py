@@ -73,6 +73,12 @@ def get_oobe_logger() -> logging.Logger:
 
 
 def _atomic_write_text(path: Path, content: str, mode: int = 0o600) -> None:
+    """Écrit un fichier système atomiquement (mkstemp, chmod, fsync, os.replace).
+
+    ``mode`` vaut 0600 par defaut : la majorite des cibles sont des fichiers
+    d'etat ou de configuration sensibles. Un fichier public (ex.
+    ``/etc/nsswitch.conf``) doit passer ``mode=0o644`` explicitement.
+    """
     import tempfile
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -373,128 +379,49 @@ def inspect_server(target_url: Optional[str] = None, timeout_sec: float = 2.5) -
     return {"state": last_status, "detail": last_detail, "ifaces": ifaces}
 
 
-def _atomic_write_text(path: Path, content: str, mode: int = 0o644) -> None:
-    """Écrit un fichier système atomiquement (mkstemp 0600, chmod, fsync, os.replace)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-
-
-def _atomic_write_text(path: Path, content: str, mode: int = 0o644) -> None:
-    """Écrit un fichier système atomiquement (mkstemp 0600, chmod, fsync, os.replace)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-
-
-def _install_pam_auth_hook(pam_auth_path: Path, hook_path: str) -> bool:
-    """Sauvegarde common-auth et ajoute le hook avec success=done pour valider les comptes distants."""
-    if not pam_auth_path.exists():
-        return False
-    content = pam_auth_path.read_text(encoding="utf-8")
-    if hook_path in content:
-        return False
-    backup_path = pam_auth_path.with_name(f"{pam_auth_path.name}.lyux.bak")
-    if not backup_path.exists():
-        shutil.copy2(pam_auth_path, backup_path)
-    hook_line = f"auth [success=done default=ignore] pam_exec.so expose_authtok quiet {hook_path}\n"
-    _atomic_write_text(pam_auth_path, hook_line + content, mode=0o644)
-    return True
-
-
 def _configure_pam_nss_after_enrollment(server_url: str) -> None:
     """
-    Configure PAM (common-auth + common-session), NSS (nsswitch.conf + extrausers)
-    et active le timer de synchronisation NSS après enrôlement réussi.
-    Idempotent : ne modifie que ce qui manque.
+    Ré-affirme la résolution de comptes après enrôlement réussi.
+
+    Une seule source de vérité pour les comptes : **Samba AD -> SSSD -> table
+    ``users`` (RBAC)**. Aucun compte n'est créé sur le poste : la résolution NSS
+    pointe vers ``files sss systemd`` (rôle Ansible ``sssd-client``) et
+    l'authentification est déléguée a ``pam_sss``.
+
+    Les mécanismes hérités (comptes locaux de repli, hooks ``pam_exec``,
+    synchronisation NSS dédiée) ont été retirés ; cette fonction ne fait que
+    remettre ``/etc/nsswitch.conf`` en conformité sur les postes anciennement
+    pollues. Idempotent : ne modifie que ce qui differe de la cible.
     """
     logger = get_oobe_logger()
 
-    PAM_AUTH = Path("/etc/pam.d/common-auth")
-    PAM_SESSION = Path("/etc/pam.d/common-session")
-    NSSWITCH = Path("/etc/nsswitch.conf")
-    EXTRA_DIR = Path("/var/lib/extrausers")
-    PAM_AUTH_HOOK = "/opt/lyux/apps/enrollment/scripts/lyux-pam-auth.sh"
-    PAM_SESSION_HOOK = "/opt/lyux/apps/enrollment/scripts/lyux-pam-session.sh"
-    NSS_SYNC = "/opt/lyux/apps/enrollment/src/nss_user_sync.py"
+    nsswitch = Path("/etc/nsswitch.conf")
+    if not nsswitch.exists():
+        logger.warning("/etc/nsswitch.conf introuvable : resolution NSS non verifiee.")
+        return
 
-    if PAM_AUTH.exists() and Path(PAM_AUTH_HOOK).exists():
-        if _install_pam_auth_hook(PAM_AUTH, PAM_AUTH_HOOK):
-            logger.info("PAM common-auth : hook lyux-pam-auth.sh ajouté.")
-
-    if PAM_SESSION.exists() and Path(PAM_SESSION_HOOK).exists():
-        content = PAM_SESSION.read_text(encoding="utf-8")
-        if PAM_SESSION_HOOK not in content:
-            with PAM_SESSION.open("a", encoding="utf-8") as f:
-                f.write(f"session requisite pam_exec.so {PAM_SESSION_HOOK}\n")
-            logger.info("PAM common-session : hook lyux-pam-session.sh ajouté.")
-
-    if NSSWITCH.exists():
-        lines = NSSWITCH.read_text(encoding="utf-8").splitlines()
-        changed = False
-        updated = []
-        for line in lines:
-            stripped = line.strip()
-            if stripped.startswith(("passwd:", "group:", "shadow:")) and "extrausers" not in stripped.split():
-                updated.append(f"{line.rstrip()} extrausers")
+    lines = nsswitch.read_text(encoding="utf-8").splitlines()
+    updated = []
+    changed = False
+    for line in lines:
+        key = line.split(":", 1)[0].strip()
+        if key in ("passwd", "group", "shadow"):
+            target = f"{key}:         files sss systemd"
+            if line.strip() != target:
                 changed = True
-            else:
-                updated.append(line)
-        if changed:
-            NSSWITCH.write_text("\n".join(updated) + "\n", encoding="utf-8")
-            logger.info("nsswitch.conf : extrausers ajouté.")
+                updated.append(target)
+                continue
+        updated.append(line)
 
-    EXTRA_DIR.mkdir(parents=True, exist_ok=True)
-    for fname in ("passwd", "group", "shadow"):
-        p = EXTRA_DIR / fname
-        if not p.exists():
-            p.write_text("", encoding="utf-8")
-    try:
-        os.chmod(EXTRA_DIR / "shadow", 0o600)
-    except OSError:
-        pass
+    if not changed:
+        logger.info("/etc/nsswitch.conf deja aligne sur SSSD.")
+        return
 
-    for unit in ("lyux-nss-sync.service", "lyux-nss-sync.timer"):
-        src = Path(f"/opt/lyux/apps/enrollment/systemd/{unit}")
-        dst = Path(f"/lib/systemd/system/{unit}")
-        if src.exists() and not dst.exists():
-            shutil.copy2(src, dst)
-    subprocess.run(["systemctl", "daemon-reload"], check=False)
-    subprocess.run(["systemctl", "enable", "--now", "lyux-nss-sync.timer"], check=False)
-    logger.info("Timer lyux-nss-sync activé.")
-
-    if Path(NSS_SYNC).exists():
-        try:
-            subprocess.run(["python3", NSS_SYNC], check=False, timeout=10)
-            logger.info("Première synchronisation NSS effectuée.")
-        except Exception as exc:
-            logger.warning("Sync NSS initiale échouée : %s", exc)
+    backup = nsswitch.with_name(f"{nsswitch.name}.lyux.bak")
+    if not backup.exists():
+        shutil.copy2(nsswitch, backup)
+    _atomic_write_text(nsswitch, "\n".join(updated) + "\n", mode=0o644)
+    logger.info("/etc/nsswitch.conf aligne sur SSSD (sauvegarde : %s).", backup)
 
 
 def _configure_nas_mount_after_enrollment(server_url: str) -> None:
@@ -676,7 +603,7 @@ def perform_enrollment(
             subprocess.run(["systemctl", "disable", "lyux-enrollment.service"], check=False)
         except Exception:
             pass
-        # Configurer PAM/NSS (extrausers + pam_exec) et le montage NAS au moment de l'enrôlement
+        # Aligner la resolution de comptes sur SSSD et monter le NAS au moment de l'enrolement
         _configure_pam_nss_after_enrollment(norm_url)
         _configure_nas_mount_after_enrollment(norm_url)
         # Configurer l'administration SSH nominative par CA serveur si autorisée
